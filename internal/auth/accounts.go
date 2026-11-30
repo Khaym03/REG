@@ -2,6 +2,8 @@ package auth
 
 import (
 	"context"
+	"crypto/subtle"
+	"errors"
 	"fmt"
 
 	c "github.com/Khaym03/REG/internal/constants"
@@ -17,84 +19,106 @@ type RegisterUsers struct {
 	Logged   bool   `json:"logged"`
 }
 
-func (u *RegisterUsers) LoginState() {
-	u.LastUse = true
-	u.Logged = true
+// SecretStore abstracts credential persistence (OS keyring in production,
+// in-memory map in tests) so tests never mutate the host machine's keychain.
+type SecretStore interface {
+	Set(username, secret string) error
+	Get(username string) (string, error)
+}
+
+type KeyringSecretStore struct {
+	service string
+}
+
+func NewKeyringSecretStore(service string) KeyringSecretStore {
+	return KeyringSecretStore{service: service}
+}
+
+func (k KeyringSecretStore) Set(username, secret string) error {
+	return keyring.Set(k.service, username, secret)
+}
+
+func (k KeyringSecretStore) Get(username string) (string, error) {
+	return keyring.Get(k.service, username)
 }
 
 type AccountService struct {
-	auth AuthService
-	p    repo.Persistence[[]RegisterUsers]
+	auth    AuthService
+	store   *repo.JSONStore[[]RegisterUsers]
+	secrets SecretStore
 }
 
 func NewAccountService(
 	auth AuthService,
-	p repo.Persistence[[]RegisterUsers],
+	store *repo.JSONStore[[]RegisterUsers],
+	secrets SecretStore,
 ) *AccountService {
+	if secrets == nil {
+		secrets = NewKeyringSecretStore(c.AppName)
+	}
+
 	return &AccountService{
-		auth: auth,
-		p:    p,
+		auth:    auth,
+		store:   store,
+		secrets: secrets,
 	}
 }
 
-func (a *AccountService) KnownUser(user User) bool {
-	var existingUser *RegisterUsers
+// TryLocalLogin authenticates a previously registered user against their stored
+// secret without opening a browser session. It returns (false, nil) when the
+// user is unknown or the password does not match (e.g., changed remotely), so
+// the caller can fall back to remote authentication.
+func (a *AccountService) TryLocalLogin(user User) (bool, error) {
+	if err := user.Validate(); err != nil {
+		return false, err
+	}
 
-	users, err := a.p.Load()
+	exists, err := a.hasUser(user.Username)
 	if err != nil {
-		log.Error(err)
+		return false, fmt.Errorf("check registered user: %w", err)
+	}
+	if !exists {
+		return false, nil
 	}
 
-	for i := range users {
-		if user.Username == users[i].Username {
-			existingUser = &users[i]
-			break
+	storedSecret, err := a.secrets.Get(user.Username)
+	if err != nil {
+		if errors.Is(err, keyring.ErrNotFound) {
+			return false, nil
 		}
+		return false, fmt.Errorf("read stored secret: %w", err)
 	}
 
-	if existingUser != nil {
-		existingUser.LoginState()
-		_ = a.UpdateUser(*existingUser)
-		return true
+	if subtle.ConstantTimeCompare([]byte(storedSecret), []byte(user.Password)) != 1 {
+		return false, nil
 	}
 
-	return false
+	if err := a.activateUser(user.Username); err != nil {
+		return false, fmt.Errorf("activate user: %w", err)
+	}
+
+	return true, nil
 }
 
-// Login to check is user exists, the session keeps open,
-// is upto the caller if want to logout inmediatly
+// AuthUser authenticates the user locally if possible, otherwise verifies
+// credentials remotely using sess and persists the account on success.
+// The caller owns sess and is responsible for logging out / closing it.
 func (a *AccountService) AuthUser(
 	ctx context.Context,
 	user User,
-	session session.Session,
-) (err error) {
-	if ctx.Err() != nil {
-		return ctx.Err()
+	sess session.Session,
+) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
-	var existingUser *RegisterUsers
-
-	users, err := a.p.Load()
-	if err != nil {
-		return fmt.Errorf("load users: %w", err)
-	}
-
-	for i := range users {
-		if user.Username == users[i].Username {
-			existingUser = &users[i]
-			break
-		}
-	}
-
-	if existingUser != nil {
-		existingUser.LoginState()
-		if err := a.UpdateUser(*existingUser); err != nil {
-			return fmt.Errorf("update user: %w", err)
-		}
+	if ok, err := a.TryLocalLogin(user); err != nil {
+		return err
+	} else if ok {
 		return nil
 	}
 
-	if err := a.auth.Login(ctx, session, user); err != nil {
+	if err := a.auth.Login(ctx, sess, user); err != nil {
 		return fmt.Errorf("auth login: %w", err)
 	}
 
@@ -105,34 +129,20 @@ func (a *AccountService) AuthUser(
 	return nil
 }
 
-func (a *AccountService) StoreUserSecret(user User) (err error) {
-	if err = user.Validate(); err != nil {
+func (a *AccountService) StoreUserSecret(user User) error {
+	if err := user.Validate(); err != nil {
 		return err
 	}
 
-	if err = keyring.Set(c.AppName, user.Username, user.Password); err != nil {
+	if err := a.secrets.Set(user.Username, user.Password); err != nil {
 		return fmt.Errorf("set keyring secret: %w", err)
 	}
 
-	users, err := a.p.Load()
-	if err != nil {
-		return fmt.Errorf("load users: %w", err)
-	}
-
-	for i := range users {
-		users[i].LastUse = false
-	}
-
-	usr := RegisterUsers{Username: user.Username}
-	usr.LoginState()
-
-	users = append(users, usr)
-
-	return a.p.Save(users)
+	return a.activateUser(user.Username)
 }
 
 func (a *AccountService) GetUserPassword(username string) (User, error) {
-	secret, err := keyring.Get(c.AppName, username)
+	secret, err := a.secrets.Get(username)
 	if err != nil {
 		return User{}, fmt.Errorf("get user password: %w", err)
 	}
@@ -140,34 +150,94 @@ func (a *AccountService) GetUserPassword(username string) (User, error) {
 }
 
 func (a *AccountService) GetRegisterUsers() ([]RegisterUsers, error) {
-	return a.p.Load()
+	var users []RegisterUsers
+	err := a.store.View(func(data []RegisterUsers) error {
+		users = data
+		return nil
+	})
+	return users, err
 }
 
 func (a *AccountService) UpdateUser(user RegisterUsers) error {
-	old, err := a.p.Load()
-	if err != nil {
-		return err
-	}
-
-	for i, oldUser := range old {
-		if user.Username == oldUser.Username {
-			old[i] = user
+	return a.store.Update(func(users *[]RegisterUsers) error {
+		idx := findUserIndex(*users, user.Username)
+		if idx == -1 {
+			return nil
 		}
-	}
 
-	return a.p.Save(old)
+		if user.Logged {
+			clearActiveFlags(*users)
+		}
+
+		(*users)[idx] = user
+		return nil
+	})
 }
 
 func (a *AccountService) CurrentUser() *RegisterUsers {
-	users, err := a.p.Load()
+	var current *RegisterUsers
+	err := a.store.View(func(users []RegisterUsers) error {
+		for i := range users {
+			if users[i].Logged {
+				u := users[i]
+				current = &u
+				return nil
+			}
+		}
+		return nil
+	})
 	if err != nil {
-		log.Error(err)
+		log.WithError(err).Error("failed to load current user")
 	}
+	return current
+}
 
+func (a *AccountService) hasUser(username string) (bool, error) {
+	var found bool
+	err := a.store.View(func(users []RegisterUsers) error {
+		found = findUserIndex(users, username) != -1
+		return nil
+	})
+	return found, err
+}
+
+func (a *AccountService) activateUser(username string) error {
+	return a.store.Update(func(users *[]RegisterUsers) error {
+		upsertAndActivate(users, username)
+		return nil
+	})
+}
+
+// --- Pure domain helpers (enforce the single-active-user invariant) ---
+
+func findUserIndex(users []RegisterUsers, username string) int {
 	for i := range users {
-		if users[i].Logged {
-			return &users[i]
+		if users[i].Username == username {
+			return i
 		}
 	}
-	return nil
+	return -1
+}
+
+func clearActiveFlags(users []RegisterUsers) {
+	for i := range users {
+		users[i].Logged = false
+		users[i].LastUse = false
+	}
+}
+
+func upsertAndActivate(users *[]RegisterUsers, username string) {
+	clearActiveFlags(*users)
+
+	if idx := findUserIndex(*users, username); idx != -1 {
+		(*users)[idx].Logged = true
+		(*users)[idx].LastUse = true
+		return
+	}
+
+	*users = append(*users, RegisterUsers{
+		Username: username,
+		Logged:   true,
+		LastUse:  true,
+	})
 }

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 
 	"github.com/Khaym03/REG/internal/auth"
+	c "github.com/Khaym03/REG/internal/constants"
 	"github.com/Khaym03/REG/internal/event"
 	"github.com/Khaym03/REG/internal/mediator"
 	"github.com/Khaym03/REG/internal/repo"
@@ -26,17 +27,17 @@ type AccountsAPI struct {
 func NewAccountsAPI(sm mediator.SessionMediator, eventBus event.Bus) *AccountsAPI {
 	userFilePath := filepath.Join(utils.BaseDir(), usersFilename)
 
-	var p repo.Persistence[[]auth.RegisterUsers] = repo.NewJSONPersistence(
+	persistence := repo.NewJSONPersistence(
 		userFilePath,
-		func() []auth.RegisterUsers {
-			return nil
-		},
+		func() []auth.RegisterUsers { return nil },
 	)
+	store := repo.NewJSONStore(persistence)
 
 	return &AccountsAPI{
 		service: auth.NewAccountService(
 			auth.NewLoginScraper(eventBus),
-			p,
+			store,
+			auth.NewKeyringSecretStore(c.AppName),
 		),
 		sessionManager: sm,
 	}
@@ -46,14 +47,14 @@ func (api *AccountsAPI) ServiceStartup(
 	ctx context.Context,
 	_ application.ServiceOptions,
 ) error {
-
 	api.ctx = ctx
-
 	return nil
 }
 
 func (api *AccountsAPI) AuthUser(user auth.User) error {
-	if api.service.KnownUser(user) {
+	if ok, err := api.service.TryLocalLogin(user); err != nil {
+		return err
+	} else if ok {
 		return nil
 	}
 
@@ -61,17 +62,19 @@ func (api *AccountsAPI) AuthUser(user auth.User) error {
 	if err != nil {
 		return err
 	}
+	defer func() {
+		if err := api.sessionManager.DeleteSession(s.ID()); err != nil {
+			log.WithError(err).Warn("failed to delete auth session")
+		}
+	}()
 
-	err = api.service.AuthUser(api.ctx, user, s)
-	if err != nil {
+	if err := api.service.AuthUser(api.ctx, user, s); err != nil {
 		return err
 	}
 
-	defer func() {
-		if err = api.sessionManager.Logout(api.ctx, s); err != nil {
-			log.Error(err)
-		}
-	}()
+	if err := api.sessionManager.Logout(api.ctx, s); err != nil {
+		log.WithError(err).Warn("failed to logout after auth")
+	}
 
 	return nil
 }
