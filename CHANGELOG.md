@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.1-beta.2](https://github.com/Khaym03/REG/compare/v1.1.0-beta.2...v1.1.1-beta.2) (2027-01-01)
+
+
+### Bug Fixes
+
+* **reception:** prevent premature month completion and validate completed_at ([51c831f](https://github.com/Khaym03/REG/commit/51c831f9a6ce89d5e4fdf6e9fd53b756735289c8))
+
 ## [1.1.0-beta.2](https://github.com/Khaym03/REG/compare/v1.0.0-beta.2...v1.1.0-beta.2) (2026-11-23)
 
 
