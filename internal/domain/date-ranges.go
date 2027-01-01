@@ -16,6 +16,11 @@ func (d DateRange) MonthKey() string {
 	return d.From.Format(c.DateKeyFormat)
 }
 
+// EndOfMonth returns the first instant of the month following d.From.
+func (d DateRange) EndOfMonth() time.Time {
+	return time.Date(d.From.Year(), d.From.Month()+1, 1, 0, 0, 0, 0, d.From.Location())
+}
+
 func (d DateRange) String() string {
 	const layout = "2006-01-02"
 	return fmt.Sprintf(

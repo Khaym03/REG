@@ -13,12 +13,13 @@ func TestProcessNextExpiredGuide(t *testing.T) {
 	mockDate := reception.DateRange{}
 
 	tests := []struct {
-		name          string
-		opt           reception.ReceptionOptions
-		setupMocks    func(mp *reception.MockPage, mr *reception.MockTableRow)
-		expectedBool  bool
-		expectedCount uint8
-		expectedErr   string
+		name              string
+		opt               reception.ReceptionOptions
+		setupMocks        func(mp *reception.MockPage, mr *reception.MockTableRow)
+		expectedBool      bool
+		expectedCount     uint8
+		expectedCompleted bool
+		expectedErr       string
 	}{
 		{
 			name: "Successfully processes an expired row even if ReceiveGuidesInTransit is false",
@@ -35,9 +36,10 @@ func TestProcessNextExpiredGuide(t *testing.T) {
 				mr.EXPECT().TriggerReception().Return(nil)
 				mp.EXPECT().ConfirmReception().Return(nil)
 			},
-			expectedBool:  true,
-			expectedCount: 1,
-			expectedErr:   "",
+			expectedBool:      true,
+			expectedCount:     1,
+			expectedCompleted: false,
+			expectedErr:       "",
 		},
 		{
 			name: "Successfully processes an in-transit row when ReceiveGuidesInTransit is true",
@@ -54,12 +56,13 @@ func TestProcessNextExpiredGuide(t *testing.T) {
 				mr.EXPECT().TriggerReception().Return(nil)
 				mp.EXPECT().ConfirmReception().Return(nil)
 			},
-			expectedBool:  true,
-			expectedCount: 1,
-			expectedErr:   "",
+			expectedBool:      true,
+			expectedCount:     1,
+			expectedCompleted: false,
+			expectedErr:       "",
 		},
 		{
-			name: "Skips row when NOT expired and ReceiveGuidesInTransit is false",
+			name: "Skips row when NOT expired and ReceiveGuidesInTransit is false without marking completed",
 			opt: reception.ReceptionOptions{
 				Date:                   mockDate,
 				ReceiveGuidesInTransit: false,
@@ -71,9 +74,26 @@ func TestProcessNextExpiredGuide(t *testing.T) {
 
 				mr.EXPECT().IsExpired().Return(false) // Not expired + flag false = skip
 			},
-			expectedBool:  false,
-			expectedCount: 0,
-			expectedErr:   "",
+			expectedBool:      false,
+			expectedCount:     0,
+			expectedCompleted: false,
+			expectedErr:       "",
+		},
+		{
+			name: "Marks completed when no rows remain",
+			opt: reception.ReceptionOptions{
+				Date:                   mockDate,
+				ReceiveGuidesInTransit: false,
+			},
+			setupMocks: func(mp *reception.MockPage, _ *reception.MockTableRow) {
+				mp.EXPECT().Open().Return(nil)
+				mp.EXPECT().ApplyFilters(mockDate).Return(nil)
+				mp.EXPECT().Rows().Return([]reception.TableRow{}, nil)
+			},
+			expectedBool:      false,
+			expectedCount:     0,
+			expectedCompleted: true,
+			expectedErr:       "",
 		},
 		{
 			name: "Fails when Open returns an error",
@@ -81,9 +101,10 @@ func TestProcessNextExpiredGuide(t *testing.T) {
 			setupMocks: func(mp *reception.MockPage, mr *reception.MockTableRow) {
 				mp.EXPECT().Open().Return(errors.New("navigation failed"))
 			},
-			expectedBool:  false,
-			expectedCount: 0,
-			expectedErr:   "navigation failed",
+			expectedBool:      false,
+			expectedCount:     0,
+			expectedCompleted: false,
+			expectedErr:       "navigation failed",
 		},
 		{
 			name: "Fails when TriggerReception errors out",
@@ -99,9 +120,10 @@ func TestProcessNextExpiredGuide(t *testing.T) {
 				mr.EXPECT().IsExpired().Return(false)
 				mr.EXPECT().TriggerReception().Return(errors.New("click failed"))
 			},
-			expectedBool:  false,
-			expectedCount: 0,
-			expectedErr:   "trigger reception: click failed",
+			expectedBool:      false,
+			expectedCount:     0,
+			expectedCompleted: false,
+			expectedErr:       "trigger reception: click failed",
 		},
 	}
 
@@ -118,6 +140,7 @@ func TestProcessNextExpiredGuide(t *testing.T) {
 
 			assert.Equal(t, tt.expectedBool, processed)
 			assert.Equal(t, tt.expectedCount, result.Processed)
+			assert.Equal(t, tt.expectedCompleted, result.Completed)
 
 			if tt.expectedErr != "" {
 				assert.Error(t, err)

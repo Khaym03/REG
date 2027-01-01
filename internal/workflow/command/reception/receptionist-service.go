@@ -37,8 +37,11 @@ func (r *ReceptionistScraper) Receive(
 			}
 
 			if !processed {
-				result.Completed = true
-				log.Info("No more expired guides found for this range.", opt.Date)
+				if result.Completed {
+					log.Info("No more unreceived guides found for this range.", opt.Date)
+				} else {
+					log.Info("No more actionable guides found for this range (remaining guides skipped).", opt.Date)
+				}
 				return nil
 			}
 
@@ -71,6 +74,11 @@ func ProcessNextExpiredGuide(
 	rows, err := page.Rows()
 	if err != nil {
 		return false, err
+	}
+
+	if len(rows) == 0 {
+		result.Completed = true
+		return false, nil
 	}
 
 	for _, row := range rows {

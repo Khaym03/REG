@@ -2,6 +2,7 @@ package repo
 
 import (
 	"context"
+	"time"
 
 	"github.com/Khaym03/REG/internal/domain"
 )
@@ -30,6 +31,9 @@ func (r *JSONReceptionRepository) SaveProgress(
 		// if is already completed, do not broke it
 		if result.Completed {
 			prev.Completed = true
+			if prev.CompletedAt.IsZero() {
+				prev.CompletedAt = time.Now()
+			}
 		}
 
 		data.ReceptionState[date.MonthKey()] = prev
@@ -60,6 +64,7 @@ func (r *JSONReceptionRepository) MarkCompleted(
 	return r.store.Update(func(data *RepositoryData) error {
 		result := data.ReceptionState[date.MonthKey()]
 		result.Completed = true
+		result.CompletedAt = time.Now()
 
 		data.ReceptionState[date.MonthKey()] = result
 
@@ -78,7 +83,9 @@ func (r *JSONReceptionRepository) IsCompleted(
 			return nil
 		}
 
-		completed = result.Completed
+		completed = result.Completed &&
+			!result.CompletedAt.IsZero() &&
+			!result.CompletedAt.Before(date.EndOfMonth())
 
 		return nil
 	})

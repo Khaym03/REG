@@ -68,6 +68,9 @@ func (r *receptionistHandler) Handle(
 			Date:                   d,
 			ReceiveGuidesInTransit: cmd.ReceiveGuidesInTransit,
 		})
+		if !isNotCurrentMonth {
+			result.Completed = false
+		}
 		r.repo.SaveProgress(ctx, d, result)
 
 		if err != nil {
@@ -77,7 +80,7 @@ func (r *receptionistHandler) Handle(
 			)
 		}
 
-		if result.Completed {
+		if result.Completed && isNotCurrentMonth {
 			r.repo.MarkCompleted(ctx, d)
 		}
 	}

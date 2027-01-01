@@ -3,6 +3,7 @@ package domain
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/Khaym03/REG/internal/constants"
 )
@@ -28,6 +29,7 @@ func NewGuide(id string) (Guide, error) {
 }
 
 type ReceptionResult struct {
-	Processed uint8 `json:"processed"`
-	Completed bool  `json:"completed"`
+	Processed   uint8     `json:"processed"`
+	Completed   bool      `json:"completed"`
+	CompletedAt time.Time `json:"completed_at"`
 }

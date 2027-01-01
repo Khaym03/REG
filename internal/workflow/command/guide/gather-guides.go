@@ -62,7 +62,8 @@ func (h gatherGuidesHandler) Handle(
 			return err
 		}
 
-		isNotCurrentMonth := d.From.Month() != time.Now().Month()
+		now := time.Now()
+		isNotCurrentMonth := d.From.Year() != now.Year() || d.From.Month() != now.Month()
 
 		if exist && isNotCurrentMonth {
 			continue
